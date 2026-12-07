@@ -79,3 +79,128 @@ test("shared upload service forwards the caption unchanged to the existing publi
   await h.client.upload({ uploadPath: "original.jpg", caption });
   assert.deepEqual(h.published()[1], { uploadPath: "original.jpg", caption, statusRecipients: ["62812345678@s.whatsapp.net"] });
 });
+
+test("remote unlink while connected clears local session and prompts fresh pairing on next connect", async (t) => {
+  const paths = await initializeStorage({ env: { WA_DATA_DIR: await temporary(t) }, legacyDirs: [] });
+  const creds = path.join(paths.authDir, "creds.json");
+  await writeFile(creds, "session");
+  await writeFile(paths.audienceFile, JSON.stringify({ mode: 0, userJid: ["62812345678@s.whatsapp.net"] }));
+  let registered = true, questions = 0;
+  const sockets = [];
+  const client = await createWhatsAppClient({
+    paths,
+    report: silent,
+    question: async () => { questions++; return "081234567890"; },
+    dependencies: {
+      reconnectDelay: 10,
+      connectTimeout: 2000,
+      useMultiFileAuthState: async () => ({ state: { creds: { registered }, keys: { set: async () => {} } }, saveCreds: async () => {} }),
+      makeWASocket: () => {
+        const ev = new EventEmitter();
+        const socket = {
+          ev,
+          user: { id: "62811111111:1@s.whatsapp.net" },
+          requestPairingCode: async () => "ABCD1234",
+          end: () => {}
+        };
+        sockets.push(socket);
+        setImmediate(() => {
+          if (registered) ev.emit("connection.update", { connection: "open" });
+          else {
+            ev.emit("connection.update", { qr: "ready" });
+            setImmediate(() => ev.emit("connection.update", { connection: "open" }));
+          }
+        });
+        return socket;
+      }
+    }
+  });
+  t.after(() => client.stop());
+  await client.connect();
+  assert.equal(client.getState().session, "Linked");
+
+  registered = false;
+  sockets[0].ev.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(await exists(creds), false);
+  assert.equal(await exists(paths.audienceFile), false);
+  assert.equal(client.getState().session, "Pairing required");
+  assert.equal(client.getState().account, null);
+  assert.equal(client.getState().privacy, null);
+  assert.equal(sockets.length, 1);
+
+  await client.connect();
+  assert.equal(questions, 1);
+  assert.equal(client.getState().session, "Linked");
+});
+
+test("expired or unlinked saved session during connect clears credentials and restarts pairing", async (t) => {
+  const paths = await initializeStorage({ env: { WA_DATA_DIR: await temporary(t) }, legacyDirs: [] });
+  const creds = path.join(paths.authDir, "creds.json");
+  await writeFile(creds, "expired-session");
+  await writeFile(paths.audienceFile, JSON.stringify({ mode: 0, userJid: ["62812345678@s.whatsapp.net"] }));
+  let attempt = 0, questions = 0;
+  const client = await createWhatsAppClient({
+    paths,
+    report: silent,
+    question: async () => { questions++; return "081234567890"; },
+    dependencies: {
+      reconnectDelay: 10,
+      connectTimeout: 2000,
+      useMultiFileAuthState: async () => ({
+        state: { creds: { registered: await exists(creds) }, keys: { set: async () => {} } },
+        saveCreds: async () => {}
+      }),
+      makeWASocket: () => {
+        attempt++;
+        const ev = new EventEmitter();
+        const socket = { ev, user: { id: "62811111111:1@s.whatsapp.net" }, requestPairingCode: async () => "WXYZ5678", end: () => {} };
+        setImmediate(() => {
+          if (attempt === 1) {
+            ev.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 500 }, data: { tag: "device_removed" } } } });
+          } else {
+            ev.emit("connection.update", { qr: "ready" });
+            setImmediate(() => ev.emit("connection.update", { connection: "open" }));
+          }
+        });
+        return socket;
+      }
+    }
+  });
+  t.after(() => client.stop());
+  await client.connect();
+  assert.equal(attempt, 2);
+  assert.equal(questions, 1);
+  assert.equal(await exists(creds), false);
+  assert.equal(await exists(paths.audienceFile), false);
+  assert.equal(client.getState().session, "Linked");
+});
+
+test("logout cleans up an already remotely-expired saved session without prompting to pair", async (t) => {
+  const paths = await initializeStorage({ env: { WA_DATA_DIR: await temporary(t) }, legacyDirs: [] });
+  const creds = path.join(paths.authDir, "creds.json");
+  await writeFile(creds, "stale-session");
+  await writeFile(paths.audienceFile, JSON.stringify({ mode: 0, userJid: ["62812345678@s.whatsapp.net"] }));
+  let questions = 0;
+  const client = await createWhatsAppClient({
+    paths,
+    report: silent,
+    question: async () => { questions++; return "081234567890"; },
+    dependencies: {
+      reconnectDelay: 10,
+      connectTimeout: 2000,
+      useMultiFileAuthState: async () => ({ state: { creds: { registered: true }, keys: { set: async () => {} } }, saveCreds: async () => {} }),
+      makeWASocket: () => {
+        const ev = new EventEmitter();
+        setImmediate(() => ev.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } }));
+        return { ev, end: () => {} };
+      }
+    }
+  });
+  t.after(() => client.stop());
+  await client.logout();
+  assert.equal(questions, 0);
+  assert.equal(await exists(creds), false);
+  assert.equal(await exists(paths.audienceFile), false);
+  assert.equal(client.getState().session, "Pairing required");
+});

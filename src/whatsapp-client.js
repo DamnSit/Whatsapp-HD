@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only OR AGPL-3.0-only
 // Copyright (C) 2026 XurXuo (DamnSit)
 
-import makeWASocket, { DisconnectReason, useMultiFileAuthState } from "@whiskeysockets/baileys";
+import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import pino from "pino";
 import path from "node:path";
 import { log, errorMessage } from "./logger.js";
@@ -9,8 +9,37 @@ import { loadStatusAudience, parseStatusPrivacy, resolveStatusRecipients, saveSt
 import { normalizePhoneNumber, PAIRING_HINT } from "./cli-options.js";
 import { publishStatus } from "./status-publisher.js";
 import { exists, initializeStorage, privateDirectory } from "./storage/paths.js";
-import { logoutAccount } from "./account/logout.js";
+import { logoutAccount, removeLoggedOutData } from "./account/logout.js";
 import { installSignatureVerification, makeVerifiedSignalRepository } from "./security/signatures.js";
+
+function isConfirmedLoggedOut(lastDisconnect) {
+  const error = lastDisconnect?.error;
+  const status = error?.output?.statusCode;
+  return status === DisconnectReason.loggedOut
+    || error?.data?.tag === "device_removed"
+    || error?.data?.reason === "401";
+}
+
+function isValidVersion(version) {
+  return Array.isArray(version) && version.length === 3 && version.every((part) => Number.isInteger(part) && part > 0);
+}
+
+export async function fetchLatestVersion({ signal, fetchWaWeb = fetchLatestWaWebVersion, fetchBaileys = fetchLatestBaileysVersion } = {}) {
+  let lastError;
+  for (const fetcher of [fetchWaWeb, fetchBaileys]) {
+    if (signal?.aborted) break;
+    try {
+      const result = await fetcher({ signal });
+      if (result?.isLatest && isValidVersion(result.version)) {
+        return { version: [...result.version], isLatest: true };
+      }
+      if (result?.error) lastError = result.error;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  return { version: undefined, isLatest: false, error: lastError };
+}
 
 export async function createWhatsAppClient({ paths, options = {}, question,
   onState = () => {}, report = log, dependencies = {} } = {}) {
@@ -19,11 +48,13 @@ export async function createWhatsAppClient({ paths, options = {}, question,
   const makeSocket = dependencies.makeWASocket || makeWASocket;
   const authState = dependencies.useMultiFileAuthState || useMultiFileAuthState;
   const publish = dependencies.publishStatus || publishStatus;
+  const resolveVersion = dependencies.fetchVersion || (dependencies.makeWASocket ? undefined : fetchLatestVersion);
   const logger = dependencies.logger || pino({ level: options.trace ? "trace" : "silent" });
-  let socket, handlers, reconnectTimer, starting, connecting, resolveConnection, rejectConnection, connectTimer;
-  let stopped = false, intentionalLogout = false, remoteLoggedOut = false, logoutPromise, syncPromise, uploadPromise;
-  let generation = 0, privacyRevision = 0;
-  let pairingNumber, lastConnectionError;
+  let socket, handlers, reconnectTimer, starting, connecting, resolveConnection, rejectConnection, connectTimer, versionAbort;
+  let stopped = false, intentionalLogout = false, remoteLoggedOut = false, allowAutoRepair = true, confirmedLoggedOutOnConnect = false;
+  let logoutPromise, syncPromise, uploadPromise, remoteLogoutSync;
+  let generation = 0, privacyRevision = 0, rejected405Count = 0;
+  let pairingNumber, lastConnectionError, cachedVersion;
   let writes = Promise.resolve();
   let logoutEvent;
   let logoutCompleted = false;
@@ -57,16 +88,66 @@ export async function createWhatsAppClient({ paths, options = {}, question,
     if (socket && handlers) for (const [event, handler] of Object.entries(handlers)) socket.ev.off(event, handler);
     handlers = undefined;
   }
-  async function closeLocal() {
+  async function quiesceSocket() {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
+    versionAbort?.abort(new Error("Connection closed."));
+    versionAbort = undefined;
     generation++;
     detach();
     try { socket?.end?.(new Error("Local application stopped")); } catch { /* best effort */ }
     socket = undefined;
     emit({ pairingCode: null });
-    failConnection(new Error("Connection closed."));
     await writes;
+  }
+  async function closeLocal() {
+    failConnection(new Error("Connection closed."));
+    await quiesceSocket();
+  }
+  async function handleRemoteLogout({ wasRegistered } = {}) {
+    if (remoteLogoutSync) return remoteLogoutSync;
+    remoteLogoutSync = (async () => {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
+      confirmedLoggedOutOnConnect = true;
+      remoteLoggedOut = true;
+      logoutEvent?.();
+      await quiesceSocket();
+      await removeLoggedOutData(paths);
+      remoteLoggedOut = false;
+      pairingNumber = undefined;
+      cachedVersion = undefined;
+      rejected405Count = 0;
+      const notice = "WhatsApp session expired or was unlinked. Pair again.";
+      emit({
+        connection: "Disconnected",
+        session: "Pairing required",
+        account: null,
+        privacy: null,
+        fresh: false,
+        sync: "Not synchronized",
+        pairingCode: null,
+        warning: notice
+      });
+      if (stopped || intentionalLogout) return;
+      if (connecting && allowAutoRepair && wasRegistered && question) {
+        report.warn("WhatsApp session expired or was unlinked. Starting pairing from scratch…");
+        await starting?.catch(() => {});
+        if (stopped || intentionalLogout) return;
+        await startSocket();
+        return;
+      }
+      report.warn(notice);
+      failConnection(new Error(notice));
+    })().catch((error) => {
+      failConnection(error);
+      report.error(errorMessage(error));
+    }).finally(() => {
+      remoteLogoutSync = undefined;
+    });
+    return remoteLogoutSync;
   }
   async function startSocket() {
     if (starting || stopped || intentionalLogout) return;
@@ -76,22 +157,48 @@ export async function createWhatsAppClient({ paths, options = {}, question,
       await privateDirectory(paths.authDir);
       const { state: auth, saveCreds } = await authState(paths.authDir);
       if (stopped || intentionalLogout || current !== generation) return;
-      if (!auth.creds.registered && !pairingNumber) {
+      const wasRegistered = Boolean(auth.creds?.registered);
+      if (!wasRegistered && !pairingNumber) {
         if (!question) throw new Error("Pairing requires an interactive phone-number prompt.");
         report.info(PAIRING_HINT);
-        emit({ connection: "Pairing" });
+        emit({ connection: "Pairing", warning: "" });
         pairingNumber = normalizePhoneNumber(await question("WhatsApp number (international format / 0812…):"));
         if (stopped || intentionalLogout || current !== generation) return;
       }
       armConnectionTimeout();
       emit({ connection: "Connecting" });
       report.info("Connecting to WhatsApp…");
+      let usedFreshVersion = false;
+      if (!cachedVersion && resolveVersion) {
+        const controller = new AbortController();
+        versionAbort = controller;
+        const timer = setTimeout(() => controller.abort(new Error("Version lookup timed out")), dependencies.versionTimeout ?? 10000);
+        timer.unref?.();
+        try {
+          const resolved = await resolveVersion({ signal: controller.signal });
+          if (stopped || intentionalLogout || current !== generation) return;
+          const candidate = Array.isArray(resolved) ? resolved : resolved?.version;
+          const fresh = Array.isArray(resolved) ? true : resolved?.isLatest !== false;
+          if (fresh && isValidVersion(candidate)) {
+            cachedVersion = [...candidate];
+            usedFreshVersion = true;
+          } else if (resolved?.error) {
+            report.warn("Could not fetch latest WhatsApp Web version: " + errorMessage(resolved.error));
+          }
+        } catch (error) {
+          if (stopped || intentionalLogout || current !== generation) return;
+          report.warn("Could not fetch latest WhatsApp Web version: " + errorMessage(error));
+        } finally {
+          clearTimeout(timer);
+          if (versionAbort === controller) versionAbort = undefined;
+        }
+      }
       const writeKeys = auth.keys?.set?.bind(auth.keys);
       if (writeKeys) auth.keys.set = (data) => {
         if (stopped || intentionalLogout || current !== generation) return Promise.resolve();
         return enqueueWrite(() => writeKeys(data));
       };
-      const active = makeSocket({ auth, logger, makeSignalRepository: makeVerifiedSignalRepository, markOnlineOnConnect: false, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 60000 });
+      const active = makeSocket({ auth, logger, makeSignalRepository: makeVerifiedSignalRepository, markOnlineOnConnect: false, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 60000, ...(cachedVersion ? { version: [...cachedVersion] } : {}) });
       socket = active;
       const live = () => !stopped && current === generation;
       let pairingRequested = false;
@@ -112,6 +219,7 @@ export async function createWhatsAppClient({ paths, options = {}, question,
         },
         "connection.update": ({ connection, lastDisconnect, qr }) => {
           if (!live()) return;
+          if (qr) rejected405Count = 0;
           if (qr && !auth.creds.registered && !pairingRequested && !intentionalLogout) {
             pairingRequested = true;
             report.info("Connection ready. Requesting pairing code…");
@@ -131,6 +239,7 @@ export async function createWhatsAppClient({ paths, options = {}, question,
           }
           if (connection === "connecting") emit({ connection: "Connecting" });
           if (connection === "open") {
+            rejected405Count = 0;
             emit({ connection: "Connected", session: "Linked", account: active.user?.id || null, pairingCode: null });
             clearTimeout(connectTimer);
             connectTimer = undefined;
@@ -143,11 +252,15 @@ export async function createWhatsAppClient({ paths, options = {}, question,
           const status = lastDisconnect?.error?.output?.statusCode;
           lastConnectionError = lastDisconnect?.error;
           emit({ connection: "Disconnected", pairingCode: null, fresh: false, sync: state.privacy ? "Cached — connection closed" : "Not synchronized" });
-          if (status === DisconnectReason.loggedOut) {
-            remoteLoggedOut = true;
-            emit({ session: "Logged out remotely" });
-            logoutEvent?.();
-            failConnection(new Error("WhatsApp session is logged out. Pair again through Linked devices."));
+          if (isConfirmedLoggedOut(lastDisconnect)) {
+            if (intentionalLogout) {
+              remoteLoggedOut = true;
+              emit({ session: "Logged out remotely" });
+              logoutEvent?.();
+              failConnection(new Error("WhatsApp session is logged out. Pair again through Linked devices."));
+              return;
+            }
+            void handleRemoteLogout({ wasRegistered });
             return;
           }
           if ([400, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch, DisconnectReason.connectionReplaced, DisconnectReason.badSession].includes(status)) {
@@ -157,6 +270,18 @@ export async function createWhatsAppClient({ paths, options = {}, question,
             failConnection(failure);
             report.error(failure.message);
             return;
+          }
+          if (status === 405) {
+            cachedVersion = undefined;
+            rejected405Count += 1;
+            if (usedFreshVersion || rejected405Count >= 2 || !resolveVersion) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = undefined;
+              const failure = new Error("WhatsApp rejected the connection (405): " + errorMessage(lastConnectionError));
+              failConnection(failure);
+              report.error(failure.message);
+              return;
+            }
           }
           if (!intentionalLogout && !stopped && !reconnectTimer) {
             report.warn("Connection interrupted: " + errorMessage(lastDisconnect?.error || "Reconnecting…"));
@@ -172,15 +297,19 @@ export async function createWhatsAppClient({ paths, options = {}, question,
     })();
     try { await starting; } finally { starting = undefined; }
   }
-  function connect() {
+  function connectInternal({ autoRepair = true } = {}) {
     if (stopped) return Promise.reject(new Error("Application has stopped."));
     if (intentionalLogout) return Promise.reject(new Error("Logout is in progress."));
     if (state.connection === "Connected") return Promise.resolve();
     if (connecting) return connecting;
     if (remoteLoggedOut) return Promise.reject(new Error("Session logged out. Use Account Management → Logout to clear this confirmed logged-out session, then pair again."));
+    allowAutoRepair = autoRepair;
+    confirmedLoggedOutOnConnect = false;
     logoutCompleted = false;
     pairingNumber = undefined;
     lastConnectionError = undefined;
+    cachedVersion = undefined;
+    rejected405Count = 0;
     connecting = new Promise((resolve, reject) => { resolveConnection = resolve; rejectConnection = reject; });
     const result = connecting;
     clearTimeout(reconnectTimer);
@@ -188,6 +317,9 @@ export async function createWhatsAppClient({ paths, options = {}, question,
     emit({ connection: "Connecting" });
     void startSocket().catch(async (error) => { failConnection(error); await closeLocal(); emit({ connection: "Disconnected" }); });
     return result;
+  }
+  function connect() {
+    return connectInternal({ autoRepair: true });
   }
   function syncAudience() {
     if (syncPromise) return syncPromise;
@@ -226,14 +358,24 @@ export async function createWhatsAppClient({ paths, options = {}, question,
     if (logoutCompleted) return Promise.resolve();
     if (uploadPromise) return Promise.reject(new Error("Wait for the upload before logging out."));
     logoutPromise = (async () => {
-      if (!remoteLoggedOut) await connect();
+      const hasSavedCreds = await exists(path.join(paths.authDir, "creds.json"));
+      let alreadyUnlinked = remoteLoggedOut || (!socket && !hasSavedCreds);
+      if (!alreadyUnlinked) {
+        try {
+          await connectInternal({ autoRepair: false });
+        } catch (error) {
+          if (!confirmedLoggedOutOnConnect && !remoteLoggedOut) throw error;
+          alreadyUnlinked = true;
+        }
+      }
+      if (remoteLogoutSync) await remoteLogoutSync;
       intentionalLogout = true;
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
       emit({ connection: "Logging out…" });
       try {
         await logoutAccount({ paths, remoteLogout: async () => {
-          if (remoteLoggedOut) return;
+          if (alreadyUnlinked || remoteLoggedOut) return;
           const confirmed = new Promise((resolve) => { logoutEvent = resolve; });
           try { await Promise.race([socket.logout(), confirmed]); }
           catch (error) { if (!remoteLoggedOut) throw error; }
@@ -253,6 +395,7 @@ export async function createWhatsAppClient({ paths, options = {}, question,
   async function stop() {
     stopped = true;
     await closeLocal();
+    if (remoteLogoutSync) await remoteLogoutSync.catch(() => {});
     if (uploadPromise) await uploadPromise.catch(() => {});
     emit({ connection: "Disconnected", fresh: false });
   }
@@ -261,10 +404,22 @@ export async function createWhatsAppClient({ paths, options = {}, question,
 }
 
 export async function runWhatsAppClient({ options, readline, onClient = () => {} }) {
-  const client = await createWhatsAppClient({ options, question: (prompt) => readline.question(prompt + " ") });
+  let connected = false;
+  let client;
+  client = await createWhatsAppClient({
+    options,
+    question: (prompt) => readline.question(prompt + " "),
+    onState: (state) => {
+      if (options.connectOnly && connected && state.session === "Pairing required" && state.connection === "Disconnected") {
+        readline.close();
+        void client?.stop().catch(() => {});
+      }
+    }
+  });
   onClient(client);
   try {
     await client.connect();
+    connected = true;
     await client.syncAudience();
     const state = client.getState();
     log.info(`Audience: ${state.sync}`);
