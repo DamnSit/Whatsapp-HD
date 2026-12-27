@@ -125,3 +125,17 @@ An additional probe exercised the real image picker, ZeroTermux clipboard paste,
 4. On a disposable test session, confirm Logout and verify remote unlinking and local cleanup. Repeat a network failure and verify credentials remain.
 
 No live publication or remote logout is claimed by the automated test results.
+
+## Version 1.0.7 global-install validation
+
+The published 1.0.6 global install reproduced the reported failure exactly:
+`token-types/lib/index.js` could not import
+`token-types/node_modules/@borewit/text-codec/index.js`, because npm left that
+nested directory (plus `@tokenizer/token` under `token-types` and `strtok3`)
+empty, shadowing the bundled top-level copies. A local consumer install did
+not reproduce it, which is why CI missed it. The shared Jimp/Baileys
+dependencies are now pinned direct bundled dependencies. CI additionally
+installs the packed archive with `--global --prefix`, runs
+`npm ls --global --all --omit=optional`, the packaged validation (including
+direct `token-types`/`@borewit/text-codec`/`file-type` imports), and
+`whatsapp-hd --help` from that global layout.

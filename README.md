@@ -214,6 +214,8 @@ The npm package includes the executable, runtime modules, README and validation 
 
 Version 1.0.2 enforces cryptographic signature checks for pairing/Noise and outgoing Signal signed pre-keys. It also aligns the bundled Jimp dependency declarations with the included Zod 4.6.7. Peer identity-key changes still follow Baileys' automatic trust policy. See the [security review](docs/security-review.md) for the reproduced failures, protections, Socket CVE status and validation limits.
 
+Version 1.0.7 fixes global installs (`npm install -g whatsapp-hd`) dying with `Cannot find package .../token-types/node_modules/@borewit/text-codec/index.js`. The bundled Jimp tree and Baileys' `music-metadata` share `file-type`, `token-types`, `@borewit/text-codec` and friends; in the global layout npm created empty nested placeholders for those shared packages, shadowing the bundled copies. They are now also pinned direct bundled dependencies, and CI validates a real global-prefix installation, not only a local consumer install.
+
 Build a release archive with `npm run pack:release -- /absolute/output/directory`. The build stages the runtime files and bundled dependencies, removes the source-only override declaration from the staged manifest, and packs that verified graph. npm rejects packing a bundle while its source override is still declared. Test and publish the resulting `.tgz` archive.
 
 ## License and attribution

@@ -3,14 +3,20 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { access, readFile, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 if (!process.argv[2]) throw new Error("Supply the independent consumer installation directory.");
 const consumer = path.resolve(process.argv[2]);
-const installed = path.join(consumer, "node_modules/whatsapp-hd");
+// Accept both a local consumer install (node_modules/whatsapp-hd) and a
+// global install prefix (lib/node_modules/whatsapp-hd). The global layout is
+// the documented Termux install and is where bundled/non-bundled dependency
+// collisions surface, so CI must validate it, not only the local layout.
+let installed = path.join(consumer, "node_modules/whatsapp-hd");
+try { await access(path.join(installed, "package.json")); }
+catch { installed = path.join(consumer, "lib/node_modules/whatsapp-hd"); }
 const require = createRequire(path.join(installed, "package.json"));
 const { Curve } = await import(pathToFileURL(require.resolve("@whiskeysockets/baileys")));
 const { installSignatureVerification, verifySignalSignature } = await import(pathToFileURL(path.join(installed, "src/security/signatures.js")));
@@ -42,6 +48,14 @@ async function checkManifest(file) {
 const jimpManifest = require.resolve("jimp/package.json");
 await checkManifest(jimpManifest);
 assert.equal(declarations, 16);
+
+// Regression check: in a global install npm once created empty nested
+// placeholders (token-types/node_modules/@borewit/text-codec) shadowing the
+// bundled copies, so this import died with "Cannot find package
+// .../@borewit/text-codec/index.js". Import the shared chain directly.
+await import(pathToFileURL(require.resolve("token-types")));
+await import(pathToFileURL(require.resolve("@borewit/text-codec")));
+await import(pathToFileURL(require.resolve("file-type")));
 
 const { Jimp } = await import(pathToFileURL(path.join(path.dirname(jimpManifest), "dist/esm/index.js")));
 const { inspectMedia, prepareStatusPayload } = await import(pathToFileURL(path.join(installed, "src/status-media.js")));
