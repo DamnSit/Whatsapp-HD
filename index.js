@@ -30,7 +30,7 @@ async function main() {
     const cacheFile = path.join(resolveStoragePaths().dataDir, "update-check.json");
     if (options.version) {
       console.log(`whatsapp-hd ${version}`);
-      const update = await checkForUpdate({ currentVersion: version, cacheFile });
+      const update = await checkForUpdate({ currentVersion: version, cacheFile, force: true });
       if (update?.updateAvailable) {
         console.log(`whatsapp-hd ${update.latest} is available — update: whatsapp-hd --self-update`);
       }

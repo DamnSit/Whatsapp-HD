@@ -35,6 +35,14 @@ test("update check fetches once, caches for 24h, and stays silent offline", asyn
   const offline = await checkForUpdate({ currentVersion: "1.0.7", cacheFile: path.join(dir, "none.json"),
     fetchImpl: async () => { throw new Error("offline"); }, env: {} });
   assert.equal(offline, null);
+  // Forced check ignores a fresh cache, so a release published after the
+  // last check still appears; offline it falls back to that cache.
+  const forced = await checkForUpdate({ currentVersion: "1.0.7", cacheFile, force: true,
+    fetchImpl: registry("1.0.9"), now: 3000, env: {} });
+  assert.equal(forced.latest, "1.0.9");
+  const forcedOffline = await checkForUpdate({ currentVersion: "1.0.7", cacheFile, force: true,
+    fetchImpl: async () => { throw new Error("offline"); }, now: 4000, env: {} });
+  assert.equal(forcedOffline.latest, "1.0.9");
 });
 
 test("stale cache refetches; opt-out and just-updated suppress the notice", async () => {

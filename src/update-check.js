@@ -26,29 +26,35 @@ async function readCache(cacheFile) {
   return null;
 }
 
-// Cached for 24h and silent offline, like Reconinstall's self-check: an
-// update notice must never delay or break startup. WA_NO_UPDATE_CHECK=1
+// Silent offline and never blocking startup. The dashboard and --version
+// check fresh on every run (like Reconinstall's TUI); the cache file is only
+// an offline fallback, so a release published an hour after the last check
+// still shows up. WA_NO_UPDATE_CHECK=1
 // opts out; WA_JUST_UPDATED=<version> suppresses the notice for the version
 // a self-update just installed, so a stale registry answer cannot loop it.
 export async function checkForUpdate({ currentVersion, cacheFile, fetchImpl = fetch,
   now = Date.now(), env = process.env, force = false } = {}) {
   if (env.WA_NO_UPDATE_CHECK === "1" || !currentVersion) return null;
   let latest = null;
-  const cache = cacheFile && !force ? await readCache(cacheFile) : null;
-  if (cache && now - cache.checkedAt < CACHE_TTL_MS) {
+  const cache = cacheFile ? await readCache(cacheFile) : null;
+  if (!force && cache && now - cache.checkedAt < CACHE_TTL_MS) {
     latest = cache.latest;
   } else {
     try {
       const response = await fetchImpl(REGISTRY_LATEST_URL, { signal: AbortSignal.timeout(6000) });
-      if (!response.ok) return null;
+      if (!response.ok) throw new Error(`registry ${response.status}`);
       const body = await response.json();
-      if (typeof body.version !== "string") return null;
+      if (typeof body.version !== "string") throw new Error("registry answer has no version");
       latest = body.version;
       if (cacheFile) {
         await mkdir(path.dirname(cacheFile), { recursive: true, mode: 0o700 }).catch(() => {});
         await writeFile(cacheFile, JSON.stringify({ checkedAt: now, latest }) + "\n", { mode: 0o600 }).catch(() => {});
       }
-    } catch { return null; }
+    } catch {
+      // Offline: a stale cache still beats no notice at all.
+      if (!cache) return null;
+      latest = cache.latest;
+    }
   }
   if (!latest || env.WA_JUST_UPDATED === latest) return { latest, updateAvailable: false };
   return { latest, updateAvailable: isNewerVersion(latest, currentVersion) };

@@ -245,7 +245,7 @@ export async function runTui({ input, output, createClient = createWhatsAppClien
     const paths = await initializeStorage();
     // Background only: the dashboard must not wait on the registry, and an
     // offline check stays silent. The badge appears when the answer lands.
-    void checkForUpdate({ currentVersion: version, cacheFile: path.join(paths.dataDir, "update-check.json") })
+    void checkForUpdate({ currentVersion: version, cacheFile: path.join(paths.dataDir, "update-check.json"), force: true })
       .then((update) => { if (update?.updateAvailable) ui.setUpdate(update.latest); })
       .catch(() => {});
     client = await createClient({ paths, question: (prompt) => ui.question(prompt), onState: (state) => { ui.pairingCode = state.pairingCode; ui.render(); } });
