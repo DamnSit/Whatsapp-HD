@@ -8,6 +8,10 @@ import { parseCliOptions, usageText } from "./src/cli-options.js";
 import { installSensitiveConsoleFilter, log, errorMessage } from "./src/logger.js";
 import { runWhatsAppClient } from "./src/whatsapp-client.js";
 import { runTui } from "./src/tui/app.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { checkForUpdate, runSelfUpdate } from "./src/update-check.js";
+import { resolveStoragePaths } from "./src/storage/paths.js";
 
 installSensitiveConsoleFilter();
 process.umask(0o077);
@@ -18,6 +22,29 @@ async function main() {
 
   if (options.help) {
     console.log(usageText());
+    return;
+  }
+
+  if (options.version || options.selfUpdate) {
+    const { version } = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
+    const cacheFile = path.join(resolveStoragePaths().dataDir, "update-check.json");
+    if (options.version) {
+      console.log(`whatsapp-hd ${version}`);
+      const update = await checkForUpdate({ currentVersion: version, cacheFile });
+      if (update?.updateAvailable) {
+        console.log(`whatsapp-hd ${update.latest} is available — update: whatsapp-hd --self-update`);
+      }
+      return;
+    }
+    const update = await checkForUpdate({ currentVersion: version, cacheFile, force: true });
+    if (update && !update.updateAvailable) {
+      console.log(`whatsapp-hd ${version} is up to date.`);
+      return;
+    }
+    console.log(update ? `Updating whatsapp-hd ${version} → ${update.latest} via npm…` : "Updating whatsapp-hd via npm…");
+    const status = runSelfUpdate();
+    if (status !== 0) throw new Error(`Self-update failed (npm exit ${status}).`);
+    console.log("✓ updated — run whatsapp-hd again.");
     return;
   }
 

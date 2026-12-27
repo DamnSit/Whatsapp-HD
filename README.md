@@ -216,6 +216,8 @@ Version 1.0.2 enforces cryptographic signature checks for pairing/Noise and outg
 
 Version 1.0.7 fixes global installs (`npm install -g whatsapp-hd`) dying with `Cannot find package .../token-types/node_modules/@borewit/text-codec/index.js`. The bundled Jimp tree and Baileys' `music-metadata` share `file-type`, `token-types`, `@borewit/text-codec` and friends; in the global layout npm created empty nested placeholders for those shared packages, shadowing the bundled copies. They are now also pinned direct bundled dependencies, and CI validates a real global-prefix installation, not only a local consumer install.
 
+Version 1.0.8 adds update checking like Reconinstall: the dashboard checks the npm registry in the background (cached 24 hours, silent offline, `WA_NO_UPDATE_CHECK=1` opts out) and shows `↑ vX.Y.Z — press U` when a newer release exists; pressing `U` updates via npm and restarts. `whatsapp-hd --self-update` does the same from the CLI, and `whatsapp-hd --version` reports the installed version plus any available update.
+
 Build a release archive with `npm run pack:release -- /absolute/output/directory`. The build stages the runtime files and bundled dependencies, removes the source-only override declaration from the staged manifest, and packs that verified graph. npm rejects packing a bundle while its source override is still declared. Test and publish the resulting `.tgz` archive.
 
 ## License and attribution

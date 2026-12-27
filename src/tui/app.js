@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only OR AGPL-3.0-only
 // Copyright (C) 2026 XurXuo (DamnSit)
 
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Renderer, fit, width, wrap } from "./renderer.js";
 import { tint, padded, panel, dashboardPanel, menuRows, detailRows } from "./theme.js";
 import { InputDecoder, navigate } from "./navigation.js";
@@ -14,12 +17,14 @@ import { createWhatsAppClient } from "../whatsapp-client.js";
 import { setLogSink } from "../logger.js";
 import { initializeStorage } from "../storage/paths.js";
 import { PAIRING_HINT } from "../cli-options.js";
+import { checkForUpdate, runSelfUpdate } from "../update-check.js";
 
 export class TerminalUI {
   constructor({ input = process.stdin, output = process.stdout, version = "", onExit = () => {},
     animate = process.env.WA_REDUCED_MOTION !== "1" && process.env.TERM !== "dumb", now = () => performance.now() } = {}) {
     this.renderer = new Renderer(input, output); this.input = input; this.output = output;
     this.version = version; this.onExit = onExit; this.closed = false; this.logs = [];
+    this.updateVersion = null; this.updateRequested = false;
     this.pairingCode = null;
     this.animate = animate; this.now = now; this.frame = 0; this.screenStartedAt = now();
     this.controller = new AbortController(); this.signal = this.controller.signal;
@@ -44,6 +49,10 @@ export class TerminalUI {
     this.finish?.(null); this.finish = undefined;
     this.renderer.stop();
     this.stopPromise = Promise.resolve(this.onExit()).catch((failure) => { this.error ||= failure; });
+  }
+  setUpdate(version) {
+    this.updateVersion = version;
+    if (!this.closed && this.screen && !this.screen.busy && !this.screen.editor) this.render();
   }
   notify({ level, message }) {
     this.logs.push(`${level.toUpperCase()}: ${message}`);
@@ -78,6 +87,9 @@ export class TerminalUI {
       if (key.name === "escape") this.screen.cancel?.();
       return;
     }
+    if (key.name === "text" && key.text.toLowerCase() === "u" && this.updateVersion) {
+      this.updateRequested = true; this.close(); return;
+    }
     if (key.name === "escape") { this.stopMotion(); const done = this.finish; this.finish = undefined; done?.(null); return; }
     if (key.name === "enter") { this.stopMotion(); const done = this.finish; this.finish = undefined; done?.(this.screen.selected); return; }
     if (key.name === "pageup" || key.name === "pagedown") {
@@ -101,7 +113,9 @@ export class TerminalUI {
     const brand = tint(r, "WHATSAPP ", "text", true) + tint(r, "HD", "mint", true);
     const version = tint(r, this.version ? `v${this.version}` : "", "muted");
     const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][this.frame % 10];
-    const badge = this.screen.busy ? tint(r, `${spinner} WORKING`, "mint") : columns >= 48 ? tint(r, "t.me/XurXuo", "muted") : "";
+    const badge = this.screen.busy ? tint(r, `${spinner} WORKING`, "mint")
+      : this.updateVersion ? tint(r, `↑ v${this.updateVersion} — press U`, "mint", true)
+      : columns >= 48 ? tint(r, "t.me/XurXuo", "muted") : "";
     const title = tint(r, fit(this.screen.title.toUpperCase(), columns - width(badge) - 1), "muted");
     const header = ["", padded(brand, columns - width(version)) + version,
       padded(title, columns - width(badge)) + badge,
@@ -173,7 +187,7 @@ export class TerminalUI {
         this.screen.scroll = scroll;
         more = content.length > capacity;
         content = content.slice(scroll, scroll + capacity);
-        footer = "↑↓ Move · Enter Select";
+        footer = "↑↓ Move · Enter Select" + (this.updateVersion ? " · U Update" : "");
         secondary = "Esc Back · Q Exit" + (more ? " · PgUp/PgDn" : "");
       }
     }
@@ -229,6 +243,11 @@ export async function runTui({ input, output, createClient = createWhatsAppClien
     ui.start();
     setLogSink((entry) => ui.notify(entry));
     const paths = await initializeStorage();
+    // Background only: the dashboard must not wait on the registry, and an
+    // offline check stays silent. The badge appears when the answer lands.
+    void checkForUpdate({ currentVersion: version, cacheFile: path.join(paths.dataDir, "update-check.json") })
+      .then((update) => { if (update?.updateAvailable) ui.setUpdate(update.latest); })
+      .catch(() => {});
     client = await createClient({ paths, question: (prompt) => ui.question(prompt), onState: (state) => { ui.pairingCode = state.pairingCode; ui.render(); } });
     if (ui.closed) { await client.stop(); return; }
     if (paths.notices.length) await ui.message("Session preserved", paths.notices);
@@ -256,4 +275,16 @@ export async function runTui({ input, output, createClient = createWhatsAppClien
     setLogSink(undefined);
   }
   if (ui.error) throw ui.error;
+  if (ui.updateRequested) {
+    console.log(`\nWHATSAPP-HD ▸ SELF-UPDATE to ${ui.updateVersion}\n`);
+    const status = runSelfUpdate();
+    if (status !== 0) throw new Error(`Self-update failed (npm exit ${status}). Run: npm install -g whatsapp-hd@latest`);
+    console.log("\n✓ updated — restarting whatsapp-hd\n");
+    const entry = fileURLToPath(new URL("../../index.js", import.meta.url));
+    const restarted = spawnSync(process.execPath, [entry], {
+      stdio: "inherit",
+      env: { ...process.env, WA_JUST_UPDATED: ui.updateVersion }
+    });
+    process.exitCode = restarted.status ?? 0;
+  }
 }

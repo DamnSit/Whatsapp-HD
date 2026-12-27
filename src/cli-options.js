@@ -24,6 +24,8 @@ export function parseManualRecipients(input = "") {
 export function parseCliOptions(argv) {
   const options = {
     help: false,
+    version: false,
+    selfUpdate: false,
     trace: false,
     connectOnly: false,
     syncAudienceOnly: false,
@@ -36,6 +38,8 @@ export function parseCliOptions(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--help" || argument === "-h") options.help = true;
+    else if (argument === "--version" || argument === "-v") options.version = true;
+    else if (argument === "--self-update" || argument === "self-update") options.selfUpdate = true;
     else if (argument === "--trace") options.trace = true;
     else if (argument === "--connect") options.connectOnly = true;
     else if (argument === "--sync-audience") options.syncAudienceOnly = true;
@@ -63,6 +67,7 @@ export function usageText() {
     "Commands:",
     "  whatsapp-hd                                       Interactive dashboard",
     "  whatsapp-hd --connect                             Connect your WhatsApp account",
+    "  whatsapp-hd --self-update                         Update Whatsapp-HD itself via npm",
     "  whatsapp-hd --sync-audience                       Sync Status audience",
     '  whatsapp-hd --upload "/path/status.jpg"            Upload Status via Baileys',
     '  whatsapp-hd --upload "/path/video.mp4" --caption "Text"',
@@ -75,6 +80,8 @@ export function usageText() {
     "  --sync-audience     Sync Status privacy settings, then exit",
     "  --connect           Start connection/pairing directly",
     "  --trace             Enable Baileys diagnostic logs",
+    "  --self-update       Update Whatsapp-HD itself via npm",
+    "  --version, -v       Show version and check for updates",
     "  --help, -h          Show help",
     "",
     "From a source checkout: node index.js [options].",
