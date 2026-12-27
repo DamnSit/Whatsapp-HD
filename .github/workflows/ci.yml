@@ -49,3 +49,15 @@ jobs:
           node scripts/validate-package.js "$RUNNER_TEMP/whatsapp-hd-consumer"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/whatsapp-hd-consumer/node_modules/.bin/whatsapp-hd" --help
+
+      # The documented install is global (npm install -g whatsapp-hd). That
+      # layout puts bundled and non-bundled dependencies in the same
+      # node_modules, which the local consumer install above does not
+      # reproduce, so validate the global layout explicitly.
+      - name: Validate global installation
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/whatsapp-hd-global" "$RUNNER_TEMP"/whatsapp-hd-*.tgz
+          npm ls --global --prefix "$RUNNER_TEMP/whatsapp-hd-global" --all --omit=optional
+          node scripts/validate-package.js "$RUNNER_TEMP/whatsapp-hd-global"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/whatsapp-hd-global/bin/whatsapp-hd" --help
