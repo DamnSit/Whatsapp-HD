@@ -139,7 +139,7 @@ test("confirmation edits/clear survive backwards navigation and forward the fina
 });
 
 test("manual recipient input preserves the caption and cancelling an edit preserves the override", async () => {
-  const choices = [4, 4, 0], edits = [{ value: "628234567890" }, { value: "", skipped: true }];
+  const choices = [5, 5, 0], edits = [{ value: "628234567890" }, { value: "", skipped: true }];
   let sent;
   const ui = { closed: false, busy: async (_title, fn) => fn(), editCaption: async () => ({ value: "Caption ✨" }),
     editText: async (value) => { if (edits.length === 1) assert.equal(value, "628234567890"); return edits.shift(); },
@@ -152,7 +152,7 @@ test("manual recipient input preserves the caption and cancelling an edit preser
 test("Upload Media can change from image to video while preserving the caption and source bytes", async (t) => {
   const root = await temporary(t), image = await imageFile(root), video = path.join(root, "source.mp4");
   await writeFile(video, mp4());
-  const files = [image, video], choices = [7, 0], formats = [], captionDetails = [];
+  const files = [image, video], choices = [8, 0], formats = [], captionDetails = [];
   let selected = 0, sent, sentBytes;
   const ui = {
     closed: false,

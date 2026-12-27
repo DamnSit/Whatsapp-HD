@@ -4,13 +4,37 @@
 import { jidNormalizedUser } from "@whiskeysockets/baileys";
 import { formatBytes, inspectMedia, prepareStatusPayload } from "./status-media.js";
 import { log } from "./logger.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { formatDuration, inspectAudio, muxMusic } from "./music-mux.js";
 
 export async function publishStatus(socket, {
   uploadPath,
   caption,
-  statusRecipients
+  statusRecipients,
+  musicPath,
+  musicStart = 0,
+  musicEnd
 }) {
-  const media = await inspectMedia(uploadPath);
+  let media = await inspectMedia(uploadPath);
+  let musicDirectory;
+  try {
+    if (musicPath) {
+      const audio = await inspectAudio(musicPath);
+      musicDirectory = await mkdtemp(path.join(os.tmpdir(), "whatsapp-hd-music-"));
+      const outputFile = path.join(musicDirectory, "status-music.mp4");
+      const muxed = await muxMusic({ media, audio, start: musicStart, end: musicEnd, outputFile });
+      log.info(`Music      : ${audio.filename} (${formatDuration(musicStart)}-${formatDuration(musicStart + muxed.duration)} of ${formatDuration(audio.duration)})`);
+      media = await inspectMedia(muxed.file);
+    }
+    return await sendStatus(socket, { media, caption, statusRecipients, withMusic: Boolean(musicPath) });
+  } finally {
+    if (musicDirectory) await rm(musicDirectory, { recursive: true, force: true });
+  }
+}
+
+async function sendStatus(socket, { media, caption, statusRecipients, withMusic }) {
   const senderJid = jidNormalizedUser(socket.user?.id);
 
   if (!senderJid) {
@@ -28,7 +52,9 @@ export async function publishStatus(socket, {
   log.info(`Size       : ${formatBytes(media.size)}`);
   if (dimensions) log.info(`Resolution : ${dimensions}`);
   log.info(`Audience   : ${normalizedRecipients.length} recipients + sender account`);
-  log.info("Quality    : original source file preserved; no CLI re-encoding");
+  log.info(withMusic
+    ? "Quality    : music muxed with FFmpeg; video picture stream copied when present"
+    : "Quality    : original source file preserved; no CLI re-encoding");
   log.info("Uploading Status…");
 
   const result = await socket.sendMessage("status@broadcast", content, {

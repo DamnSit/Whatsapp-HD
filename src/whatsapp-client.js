@@ -349,7 +349,7 @@ export async function createWhatsAppClient({ paths, options = {}, question,
     uploadPromise = (async () => {
       await connect();
       const recipients = resolveStatusRecipients({ manualRecipients: options.recipients, statusPrivacy: state.privacy });
-      return publish(socket, { uploadPath: options.uploadPath, caption: options.caption, statusRecipients: recipients });
+      return publish(socket, { uploadPath: options.uploadPath, caption: options.caption, statusRecipients: recipients, ...(options.musicPath ? { musicPath: options.musicPath, musicStart: options.musicStart, musicEnd: options.musicEnd } : {}) });
     })().finally(() => { uploadPromise = undefined; });
     return uploadPromise;
   }

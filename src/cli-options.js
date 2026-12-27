@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only OR AGPL-3.0-only
 // Copyright (C) 2026 XurXuo (DamnSit)
 
-const OPTION_VALUES = new Set(["--upload", "--caption", "--to"]);
+import { parseTimeOffset } from "./music-mux.js";
+
+const OPTION_VALUES = new Set(["--upload", "--caption", "--to", "--music", "--music-start", "--music-end"]);
 export const PAIRING_HINT = "IMPORTANT: Split-screen (Termux + WhatsApp) is recommended to keep the pairing code visible.";
 
 export function normalizePhoneNumber(input) {
@@ -30,6 +32,9 @@ export function parseCliOptions(argv) {
     connectOnly: false,
     syncAudienceOnly: false,
     uploadPath: undefined,
+    musicPath: undefined,
+    musicStart: 0,
+    musicEnd: undefined,
     caption: "",
     recipientInput: "",
     recipients: []
@@ -49,6 +54,9 @@ export function parseCliOptions(argv) {
       if (argument === "--upload") options.uploadPath = value;
       if (argument === "--caption") options.caption = value;
       if (argument === "--to") options.recipientInput = value;
+      if (argument === "--music") options.musicPath = value;
+      if (argument === "--music-start") options.musicStart = parseTimeOffset(value) ?? 0;
+      if (argument === "--music-end") options.musicEnd = parseTimeOffset(value);
       index += 1;
     } else {
       throw new Error("Unknown option: " + argument);
@@ -72,9 +80,13 @@ export function usageText() {
     '  whatsapp-hd --upload "/path/status.jpg"            Upload Status via Baileys',
     '  whatsapp-hd --upload "/path/video.mp4" --caption "Text"',
     '  whatsapp-hd --upload "/path/status.jpg" --to 62812xxxxxxx',
+    '  whatsapp-hd --upload "/path/status.jpg" --music "/path/song.mp3" --music-start 0:18 --music-end 1:00',
     "",
     "Options:",
     "  --upload PATH       Image/video file to upload",
+    "  --music PATH        Music file (MP3/M4A/OGG/OPUS/WAV/FLAC) attached to the upload",
+    "  --music-start TIME  Start the music here: seconds or m:ss (default 0:00)",
+    "  --music-end TIME    End the music here: seconds or m:ss (default: track end, max 60s)",
     "  --caption TEXT      Status caption",
     "  --to NUMBERS        Override recipients with comma-separated phone numbers",
     "  --sync-audience     Sync Status privacy settings, then exit",

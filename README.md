@@ -218,6 +218,8 @@ Version 1.0.7 fixes global installs (`npm install -g whatsapp-hd`) dying with `C
 
 Version 1.0.8 adds update checking like Reconinstall: the dashboard checks the npm registry in the background (cached 24 hours, silent offline, `WA_NO_UPDATE_CHECK=1` opts out) and shows `↑ vX.Y.Z — press U` when a newer release exists; pressing `U` updates via npm and restarts. `whatsapp-hd --self-update` does the same from the CLI, and `whatsapp-hd --version` reports the installed version plus any available update.
 
+Version 1.0.9 adds music from your phone: in the upload confirmation choose **Add Music**, pick an MP3/M4A/AAC/OGG/OPUS/WAV/FLAC file, and set the start and end (m:ss, for example 0:18-1:00; empty end means the track end). A photo becomes a Status video held for the music (max 60 seconds, fade-out at the end); a video keeps its picture stream untouched and swaps in the music. CLI equivalent: `whatsapp-hd --upload photo.jpg --music song.mp3 --music-start 0:18 --music-end 1:00`. This is your own file muxed with FFmpeg, not WhatsApp's licensed music catalog.
+
 Build a release archive with `npm run pack:release -- /absolute/output/directory`. The build stages the runtime files and bundled dependencies, removes the source-only override declaration from the staged manifest, and packs that verified graph. npm rejects packing a bundle while its source override is still declared. Test and publish the resulting `.tgz` archive.
 
 ## License and attribution
